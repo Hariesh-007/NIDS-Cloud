@@ -1,3 +1,4 @@
+@'
 {
   "rewrites": [
     {
@@ -10,3 +11,4 @@
     }
   ]
 }
+'@ | Set-Content -Path frontend/vercel.json -Encoding UTF8
