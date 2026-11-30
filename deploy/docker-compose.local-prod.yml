@@ -1,0 +1,62 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: cloud-nids-pg-prod
+    environment:
+      POSTGRES_USER: nidsadmin
+      POSTGRES_PASSWORD: NidsProd2026SecurePass
+      POSTGRES_DB: nids
+    volumes:
+      - pg_prod_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U nidsadmin -d nids"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  s3mock:
+    image: adobe/s3mock:latest
+    container_name: cloud-nids-s3-local
+    environment:
+      initialBuckets: cloud-nids-artifacts-local-ap-south-2
+      COM_ADOBE_TESTING_S3MOCK_STORE_INITIAL_BUCKETS: cloud-nids-artifacts-local-ap-south-2
+    ports:
+      - "9090:9090"
+
+  backend:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.backend
+    container_name: cloud-nids-backend-prod
+    environment:
+      APP_ENV: production
+      DATABASE_URL: postgresql+psycopg://nidsadmin:NidsProd2026SecurePass@postgres:5432/nids
+      S3_MODELS_BUCKET: cloud-nids-artifacts-local-ap-south-2
+      S3_MODELS_PREFIX: models/artifacts/
+      AWS_REGION: ap-south-2
+      AWS_ENDPOINT_URL: http://s3mock:9090
+      AWS_ACCESS_KEY_ID: test
+      AWS_SECRET_ACCESS_KEY: test
+    volumes:
+      - ../backend:/app/backend
+    depends_on:
+      postgres:
+        condition: service_healthy
+      s3mock:
+        condition: service_started
+    expose:
+      - "8000"
+
+  nginx:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.frontend
+    container_name: cloud-nids-nginx-prod
+    ports:
+      - "8080:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+
+volumes:
+  pg_prod_data:

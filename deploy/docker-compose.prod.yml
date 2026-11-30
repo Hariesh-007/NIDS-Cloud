@@ -1,0 +1,36 @@
+services:
+  backend:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.backend
+    container_name: cloud-nids-backend
+    restart: unless-stopped
+    env_file:
+      - /opt/cloud-nids/.env.prod
+    volumes:
+      - /opt/cloud-nids/models:/app/models
+      - /opt/cloud-nids/uploads:/app/data/uploads
+    expose:
+      - "8000"
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "20m"
+        max-file: "5"
+
+  nginx:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.frontend
+    container_name: cloud-nids-nginx
+    restart: unless-stopped
+    ports:
+      - "80:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "20m"
+        max-file: "5"
