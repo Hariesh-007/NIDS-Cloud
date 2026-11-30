@@ -1,0 +1,12 @@
+{
+  "rewrites": [
+    {
+      "source": "/health",
+      "destination": "https://cloud-nids-api.onrender.com/health"
+    },
+    {
+      "source": "/api/:path*",
+      "destination": "https://cloud-nids-api.onrender.com/api/:path*"
+    }
+  ]
+}
