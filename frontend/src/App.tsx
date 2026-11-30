@@ -1,4 +1,4 @@
-﻿import { useCallback, useEffect, useState } from 'react'
+﻿import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertSeverity,
   AlertSummary,
@@ -21,6 +21,45 @@ const STAGES: { key: Stage; step: string; title: string; desc: string }[] = [
   { key: 'audit', step: 'STAGE 05', title: 'Incident Audit Log', desc: 'Acknowledged & resolved trail' },
 ]
 
+function RiskGauge({ score, severity }: { score: number; severity: AlertSeverity }) {
+  const radius = 31
+  const circumference = 2 * Math.PI * radius
+  const clamped = Math.max(0, Math.min(100, score))
+  const offset = circumference - (clamped / 100) * circumference
+  const color =
+    severity === 'CRITICAL'
+      ? '#f43f5e'
+      : severity === 'HIGH'
+        ? '#fb923c'
+        : severity === 'MEDIUM'
+          ? '#facc15'
+          : '#38bdf8'
+
+  return (
+    <div className="gauge-ring">
+      <svg width="78" height="78" viewBox="0 0 78 78">
+        <circle cx="39" cy="39" r={radius} fill="none" stroke="rgba(148,163,184,0.16)" strokeWidth="6" />
+        <circle
+          cx="39"
+          cy="39"
+          r={radius}
+          fill="none"
+          stroke={color}
+          strokeWidth="6"
+          strokeLinecap="round"
+          strokeDasharray={circumference}
+          strokeDashoffset={offset}
+          style={{ transition: 'stroke-dashoffset 0.55s cubic-bezier(0.22, 1, 0.36, 1)' }}
+        />
+      </svg>
+      <div className="gauge-center">
+        <strong style={{ color }}>{clamped.toFixed(0)}</strong>
+        <span>RISK</span>
+      </div>
+    </div>
+  )
+}
+
 export default function App() {
   const [stage, setStage] = useState<Stage>('posture')
   const [analyst, setAnalyst] = useState('Harieshwar')
@@ -38,9 +77,12 @@ export default function App() {
 
   const [detections, setDetections] = useState<DetectionItem[]>([])
   const [detFilter, setDetFilter] = useState<'ATTACK' | 'BENIGN' | ''>('')
+  const [detQuery, setDetQuery] = useState('')
 
-  // Dataset validation & upload state
+  // Drag-and-drop CSV upload state
+  const fileInputRef = useRef<HTMLInputElement | null>(null)
   const [selectedFile, setSelectedFile] = useState<File | null>(null)
+  const [isDragging, setIsDragging] = useState(false)
   const [labelColumn, setLabelColumn] = useState('Label')
   const [activeJob, setActiveJob] = useState<JobStatus | null>(null)
   const [uploading, setUploading] = useState(false)
@@ -50,6 +92,20 @@ export default function App() {
   const [replayInterval, setReplayInterval] = useState(0.2)
   const [replayLimit, setReplayLimit] = useState(25)
   const [replayJob, setReplayJob] = useState<JobStatus | null>(null)
+
+  // Keyboard shortcuts: press 1-5 to switch stages cleanly
+  useEffect(() => {
+    function onKeyDown(e: KeyboardEvent) {
+      const tag = (e.target as HTMLElement)?.tagName
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return
+      if (e.key >= '1' && e.key <= '5') {
+        const next = STAGES[Number(e.key) - 1]
+        if (next) setStage(next.key)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [])
 
   const refreshAll = useCallback(async () => {
     try {
@@ -117,6 +173,17 @@ export default function App() {
     return () => clearInterval(id)
   }, [replayJob, refreshAll])
 
+  const filteredDetections = useMemo(() => {
+    const q = detQuery.trim().toLowerCase()
+    if (!q) return detections
+    return detections.filter(
+      (d) =>
+        d.multiclass_prediction.toLowerCase().includes(q) ||
+        d.source_mode.toLowerCase().includes(q) ||
+        String(d.id).includes(q)
+    )
+  }, [detections, detQuery])
+
   async function handleBatchUpload(e: React.FormEvent) {
     e.preventDefault()
     if (!selectedFile) return
@@ -152,6 +219,16 @@ export default function App() {
     refreshAll()
   }
 
+  async function handleAckAllOpen() {
+    const targets = openQueue.filter((a) => a.status === 'open')
+    if (!targets.length) return
+    await Promise.all(
+      targets.map((a) => api.acknowledgeAlert(a.id, analyst, 'Bulk acknowledged via SOC Console'))
+    )
+    setNotice(`Acknowledged ${targets.length} open alerts as ${analyst}.`)
+    refreshAll()
+  }
+
   async function handleResolve(alertId: number, resolution: 'resolved' | 'false_positive') {
     await api.resolveAlert(alertId, analyst, resolution, `Marked ${resolution} via SOC Console`)
     setNotice(`Alert #${alertId} marked as ${resolution.replace('_', ' ')}.`)
@@ -173,6 +250,9 @@ export default function App() {
         </div>
 
         <div className="top-controls">
+          <span className="kbd-hint" title="Press keys 1–5 to jump between stages">
+            KEYS 1–5
+          </span>
           <label className="analyst-box">
             <span>ANALYST</span>
             <input value={analyst} onChange={(e) => setAnalyst(e.target.value)} />
@@ -186,9 +266,10 @@ export default function App() {
       {/* 5-Stage Guided Pipeline Navigation */}
       <nav className="pipeline-nav" aria-label="NIDS Workflow Stages">
         {STAGES.map((s) => {
+          const openCount = summary?.by_status.open ?? 0
           const badge =
             s.key === 'triage'
-              ? `${summary?.by_status.open ?? 0} OPEN`
+              ? `${openCount} OPEN`
               : s.key === 'detections'
                 ? `${metrics?.total_events ?? 0}`
                 : s.key === 'audit'
@@ -202,7 +283,11 @@ export default function App() {
             >
               <div className="stage-step">
                 <span>{s.step}</span>
-                {badge && <span>{badge}</span>}
+                {badge && (
+                  <span className={`stage-badge ${s.key === 'triage' && openCount > 0 ? 'crit' : ''}`}>
+                    {badge}
+                  </span>
+                )}
               </div>
               <div className="stage-title">{s.title}</div>
               <div className="stage-desc">{s.desc}</div>
@@ -211,8 +296,22 @@ export default function App() {
         })}
       </nav>
 
-      {error && <div className="banner-err">Connection notice: {error}</div>}
-      {notice && <div className="banner-ok">{notice}</div>}
+      {error && (
+        <div className="banner-err">
+          <span>Connection notice: {error}</span>
+          <button className="btn-sm" onClick={() => setError('')}>
+            Dismiss
+          </button>
+        </div>
+      )}
+      {notice && (
+        <div className="banner-ok">
+          <span>{notice}</span>
+          <button className="btn-sm" onClick={() => setNotice('')}>
+            Dismiss
+          </button>
+        </div>
+      )}
 
       {/* Executive KPI Strip */}
       <section className="kpi-grid">
@@ -244,7 +343,7 @@ export default function App() {
 
       {/* STAGE 01: SECURITY POSTURE */}
       {stage === 'posture' && (
-        <div className="stack-lg">
+        <div key="posture" className="stack-lg stage-animate">
           {metrics && metrics.total_events > 0 ? (
             <ChartsPanel metrics={metrics} />
           ) : (
@@ -316,7 +415,7 @@ export default function App() {
 
       {/* STAGE 02: DATASET VALIDATION & STREAM REPLAY */}
       {stage === 'validation' && (
-        <div className="split-2">
+        <div key="validation" className="split-2 stage-animate">
           <div className="panel">
             <div className="panel-head">
               <div>
@@ -329,17 +428,36 @@ export default function App() {
             </div>
 
             <form className="form-stack" onSubmit={handleBatchUpload}>
-              <div className="dropzone">
-                <label className="mono" htmlFor="csv-file">
-                  SELECT NETWORK FLOW CSV (MAX 100 MB)
-                </label>
+              <div
+                className={`dropzone ${isDragging ? 'dragging' : ''}`}
+                onClick={() => fileInputRef.current?.click()}
+                onDragOver={(e) => {
+                  e.preventDefault()
+                  setIsDragging(true)
+                }}
+                onDragLeave={() => setIsDragging(false)}
+                onDrop={(e) => {
+                  e.preventDefault()
+                  setIsDragging(false)
+                  const dropped = e.dataTransfer.files?.[0]
+                  if (dropped) setSelectedFile(dropped)
+                }}
+              >
                 <input
-                  id="csv-file"
+                  ref={fileInputRef}
                   type="file"
                   accept=".csv"
+                  style={{ display: 'none' }}
                   onChange={(e) => setSelectedFile(e.target.files?.[0] ?? null)}
-                  required
                 />
+                <div className="dropzone-title">
+                  {selectedFile ? selectedFile.name : 'Drop CIC-IDS2017 CSV here or click to browse'}
+                </div>
+                <div className="dropzone-sub">
+                  {selectedFile
+                    ? `${(selectedFile.size / 1024).toFixed(1)} KB ready for schema & leakage validation`
+                    : 'Supports up to 100 MB · Automated 49-feature schema & duplicate verification'}
+                </div>
               </div>
 
               <div className="field">
@@ -472,7 +590,7 @@ export default function App() {
 
       {/* STAGE 03: DUAL-MODEL DETECTIONS */}
       {stage === 'detections' && (
-        <div className="panel">
+        <div key="detections" className="panel stage-animate">
           <div className="panel-head">
             <div>
               <h3>Multi-Model Flow Classification Log</h3>
@@ -481,6 +599,13 @@ export default function App() {
               </p>
             </div>
             <div className="filter-bar">
+              <input
+                type="text"
+                value={detQuery}
+                onChange={(e) => setDetQuery(e.target.value)}
+                placeholder="Search threat or ID…"
+                style={{ width: 185, padding: '7px 11px' }}
+              />
               {(['', 'ATTACK', 'BENIGN'] as const).map((f) => (
                 <button
                   key={f || 'ALL'}
@@ -493,7 +618,7 @@ export default function App() {
             </div>
           </div>
 
-          {detections.length > 0 ? (
+          {filteredDetections.length > 0 ? (
             <div className="table-wrap">
               <table className="data-table">
                 <thead>
@@ -508,7 +633,7 @@ export default function App() {
                   </tr>
                 </thead>
                 <tbody>
-                  {detections.map((d) => (
+                  {filteredDetections.map((d) => (
                     <tr key={d.id}>
                       <td className="mono">#{d.id}</td>
                       <td>{d.source_mode}</td>
@@ -542,25 +667,32 @@ export default function App() {
 
       {/* STAGE 04: RISK SCORING & PRIORITY TRIAGE */}
       {stage === 'triage' && (
-        <div className="split-2">
+        <div key="triage" className="split-2 stage-animate">
           <div className="panel">
             <div className="panel-head">
               <div>
                 <h3>Risk-Prioritized Alert Queue</h3>
                 <p className="panel-sub">
-                  Select an alert to inspect its risk score breakdown &amp; recommended mitigation
+                  Click any alert row to inspect its risk score breakdown &amp; recommended mitigation
                 </p>
               </div>
-              <select
-                value={sevFilter}
-                onChange={(e) => setSevFilter(e.target.value as AlertSeverity | '')}
-              >
-                <option value="">All Severities</option>
-                <option value="CRITICAL">CRITICAL</option>
-                <option value="HIGH">HIGH</option>
-                <option value="MEDIUM">MEDIUM</option>
-                <option value="LOW">LOW</option>
-              </select>
+              <div className="filter-bar">
+                {openQueue.some((a) => a.status === 'open') && (
+                  <button className="btn-secondary" onClick={handleAckAllOpen}>
+                    Ack All Open
+                  </button>
+                )}
+                <select
+                  value={sevFilter}
+                  onChange={(e) => setSevFilter(e.target.value as AlertSeverity | '')}
+                >
+                  <option value="">All Severities</option>
+                  <option value="CRITICAL">CRITICAL</option>
+                  <option value="HIGH">HIGH</option>
+                  <option value="MEDIUM">MEDIUM</option>
+                  <option value="LOW">LOW</option>
+                </select>
+              </div>
             </div>
 
             {openQueue.length > 0 ? (
@@ -630,18 +762,23 @@ export default function App() {
                 </p>
               </div>
               {selectedAlert && (
-                <span className={`sev sev-${selectedAlert.severity}`}>
-                  {selectedAlert.severity} · {selectedAlert.risk_score.toFixed(1)}/100
-                </span>
+                <span className={`sev sev-${selectedAlert.severity}`}>ALERT #{selectedAlert.id}</span>
               )}
             </div>
 
             {selectedAlert ? (
               <div className="form-stack">
-                <div>
-                  <span className="kpi-label">THREAT CLASSIFICATION</span>
-                  <div style={{ fontSize: 20, fontWeight: 800, marginTop: 4 }}>
-                    {selectedAlert.threat_category}
+                <div className="risk-hero">
+                  <RiskGauge score={selectedAlert.risk_score} severity={selectedAlert.severity} />
+                  <div>
+                    <span className="kpi-label">THREAT CLASSIFICATION</span>
+                    <div style={{ fontSize: 19, fontWeight: 800, marginTop: 2 }}>
+                      {selectedAlert.threat_category}
+                    </div>
+                    <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 2 }}>
+                      Priority Rank #{selectedAlert.priority_rank} · Status:{' '}
+                      <strong>{selectedAlert.status.toUpperCase()}</strong>
+                    </div>
                   </div>
                 </div>
 
@@ -712,7 +849,7 @@ export default function App() {
 
       {/* STAGE 05: INCIDENT AUDIT TRAIL */}
       {stage === 'audit' && (
-        <div className="panel">
+        <div key="audit" className="panel stage-animate">
           <div className="panel-head">
             <div>
               <h3>Security Incident &amp; Mobile Alert Audit Trail</h3>
